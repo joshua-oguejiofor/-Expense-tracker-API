@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Expense Dashboard</title>
+  <style>
+    :root {
+      --bg: #f6f7f9; --card: #fff; --text: #1d2433; --muted: #667085; --line: #e4e7ec;
+      --accent: #2f6fed; --good: #1a9b5b; --bad: #d92d20;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root { --bg: #11151c; --card: #1a202b; --text: #e8ecf4; --muted: #98a2b3;
+              --line: #2a3242; --accent: #6c9bff; --good: #3ecf8e; --bad: #ff6b60; }
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--bg); color: var(--text);
+           font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+    main { max-width: 960px; margin: 0 auto; padding: 24px 16px 48px; }
+    header { display: flex; flex-wrap: wrap; gap: 12px; align-items: center;
+             justify-content: space-between; margin-bottom: 20px; }
+    h1 { font-size: 1.4rem; margin: 0; }
+    h2 { font-size: 1.05rem; margin: 0 0 14px; }
+    nav { display: flex; gap: 8px; align-items: center; }
+    a, button { color: var(--accent); }
+    .btn { border: 1px solid var(--line); background: var(--card); padding: 6px 12px;
+           border-radius: 8px; text-decoration: none; font: inherit; cursor: pointer; }
+    .month { font-weight: 600; min-width: 9ch; text-align: center; }
+    .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+             gap: 12px; margin-bottom: 16px; }
+    .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 16px; }
+    .label { color: var(--muted); font-size: .85rem; }
+    .value { font-size: 1.7rem; font-weight: 700; }
+    .row { display: grid; grid-template-columns: 9rem 1fr 9.5rem; gap: 10px; align-items: center;
+           margin-bottom: 10px; font-size: .95rem; }
+    .track { background: var(--line); border-radius: 6px; height: 14px; overflow: hidden; }
+    .fill { height: 100%; background: var(--accent); border-radius: 6px; }
+    .fill.over { background: var(--bad); }
+    .fill.ok { background: var(--good); }
+    .amount { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+    .over-text { color: var(--bad); font-weight: 600; }
+    .trend { display: flex; align-items: flex-end; gap: 10px; height: 180px; padding-top: 8px; }
+    .col { flex: 1; display: flex; flex-direction: column; justify-content: flex-end;
+           align-items: center; height: 100%; min-width: 0; }
+    .col .bar { width: 100%; max-width: 56px; background: var(--accent); border-radius: 6px 6px 0 0;
+                min-height: 2px; }
+    .col .bar.current { background: var(--good); }
+    .col small { color: var(--muted); margin-top: 6px; font-size: .75rem; white-space: nowrap; }
+    .col .total { font-size: .75rem; margin-bottom: 4px; font-variant-numeric: tabular-nums; }
+    .empty { color: var(--muted); margin: 0; }
+    form.inline { display: inline; }
+    @media (max-width: 560px) { .row { grid-template-columns: 5.5rem 1fr 8.5rem; } }
+  </style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Expense Dashboard</h1>
+    <nav>
+      <a class="btn" href="?month={{ previous_month }}" aria-label="Previous month">&larr;</a>
+      <span class="month">{{ month_label }}</span>
+      <a class="btn" href="?month={{ next_month }}" aria-label="Next month">&rarr;</a>
+      <a class="btn" href="/docs/">API docs</a>
+      <form class="inline" method="post" action="{% url 'logout' %}">
+        {% csrf_token %}
+        <button class="btn" type="submit">Log out {{ user.username }}</button>
+      </form>
+    </nav>
+  </header>
+
+  <section class="cards">
+    <div class="card">
+      <div class="label">Total spent</div>
+      <div class="value">{{ summary.total|floatformat:2 }}</div>
+    </div>
+    <div class="card">
+      <div class="label">Expenses</div>
+      <div class="value">{{ summary.expense_count }}</div>
+    </div>
+    <div class="card">
+      <div class="label">Biggest category</div>
+      <div class="value">
+        {% if summary.by_category %}{{ summary.by_category.0.category }}{% else %}&ndash;{% endif %}
+      </div>
+    </div>
+  </section>
+
+  <section class="card" style="margin-bottom:16px">
+    <h2>Spending by category</h2>
+    {% for item in summary.by_category %}
+      <div class="row">
+        <span>{{ item.category }}</span>
+        <div class="track" role="img"
+             aria-label="{{ item.category }}: {{ item.percentage|stringformat:'.1f' }} percent">
+          <div class="fill" style="width: {{ item.percentage|stringformat:'.1f' }}%"></div>
+        </div>
+        <span class="amount">{{ item.total|floatformat:2 }}</span>
+      </div>
+    {% empty %}
+      <p class="empty">No expenses recorded for this month.</p>
+    {% endfor %}
+  </section>
+
+  <section class="card" style="margin-bottom:16px">
+    <h2>Budgets</h2>
+    {% for budget in summary.budgets %}
+      <div class="row">
+        <span>{{ budget.category }}</span>
+        <div class="track" role="img"
+             aria-label="{{ budget.category }}: {{ budget.percent_used|stringformat:'.1f' }} percent of budget used">
+          <div class="fill {% if budget.over_budget %}over{% else %}ok{% endif %}"
+               style="width: {{ budget.bar_width|stringformat:'.1f' }}%"></div>
+        </div>
+        <span class="amount {% if budget.over_budget %}over-text{% endif %}">
+          {{ budget.spent|floatformat:2 }} / {{ budget.limit|floatformat:2 }}
+        </span>
+      </div>
+    {% empty %}
+      <p class="empty">No budgets set for this month.</p>
+    {% endfor %}
+  </section>
+
+  <section class="card">
+    <h2>Last {{ trend|length }} months</h2>
+    <div class="trend">
+      {% for point in trend %}
+        <div class="col">
+          <span class="total">{{ point.total|floatformat:0 }}</span>
+          <div class="bar {% if forloop.last %}current{% endif %}" style="height: {{ point.height }}%"></div>
+          <small>{{ point.month }}</small>
+        </div>
+      {% endfor %}
+    </div>
+  </section>
+</main>
+</body>
+</html>

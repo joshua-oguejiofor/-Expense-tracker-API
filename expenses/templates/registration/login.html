@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Log in</title>
+  <style>
+    :root { --bg: #f6f7f9; --card: #fff; --text: #1d2433; --muted: #667085;
+            --line: #e4e7ec; --accent: #2f6fed; --bad: #d92d20; }
+    @media (prefers-color-scheme: dark) {
+      :root { --bg: #11151c; --card: #1a202b; --text: #e8ecf4; --muted: #98a2b3;
+              --line: #2a3242; --accent: #6c9bff; --bad: #ff6b60; }
+    }
+    body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: var(--bg);
+           color: var(--text); font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+    form { background: var(--card); border: 1px solid var(--line); border-radius: 12px;
+           padding: 24px; width: min(360px, calc(100vw - 32px)); }
+    h1 { font-size: 1.3rem; margin: 0 0 16px; }
+    label { display: block; font-size: .9rem; margin-top: 12px; color: var(--muted); }
+    input { width: 100%; padding: 8px 10px; margin-top: 4px; font: inherit; color: var(--text);
+            background: var(--bg); border: 1px solid var(--line); border-radius: 8px; }
+    button { margin-top: 18px; width: 100%; padding: 10px; font: inherit; color: #fff;
+             background: var(--accent); border: 0; border-radius: 8px; cursor: pointer; }
+    .error { color: var(--bad); font-size: .9rem; }
+    .hint { color: var(--muted); font-size: .85rem; margin: 16px 0 0; }
+  </style>
+</head>
+<body>
+  <form method="post">
+    {% csrf_token %}
+    <h1>Expense Dashboard</h1>
+    {% if form.errors %}<p class="error">Wrong username or password. Please try again.</p>{% endif %}
+    <label for="id_username">Username</label>
+    <input id="id_username" name="username" autofocus autocomplete="username" required>
+    <label for="id_password">Password</label>
+    <input id="id_password" name="password" type="password" autocomplete="current-password" required>
+    <input type="hidden" name="next" value="{{ next }}">
+    <button type="submit">Log in</button>
+    <p class="hint">Create an account with <code>POST /api/v1/auth/register/</code> or run
+      <code>python manage.py seed_demo_data</code>.</p>
+  </form>
+</body>
+</html>

@@ -1,0 +1,36 @@
+services:
+  db:
+    image: postgres:17-alpine
+    container_name: expense_tracker_db
+    environment:
+      POSTGRES_DB: ${DB_NAME:?DB name missing.}
+      POSTGRES_USER: ${DB_USER:?DB user missing.}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?DB password missing.}
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  web:
+    build: .
+    container_name: expense_tracker
+    ports:
+      - "8001:8000"
+    environment:
+      SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY in your enverioment or a .env file}
+      ALLOWED_HOSTS: ${ALLOWED_HOSTS:?ALLOWED_HOSTS missing.}
+      DB_ENGINE: postgres
+      DB_NAME: ${DB_NAME:?DB name missing.}
+      DB_USER: ${DB_USER:?DB user missing.}
+      DB_PASSWORD: ${DB_PASSWORD:?DB password missing.}
+      DB_HOST: db
+      DB_PORT: ${DB_PORT:?DB port missing.}
+    depends_on:
+      db:
+        condition: service_healthy
+
+volumes:
+  pg_data:
