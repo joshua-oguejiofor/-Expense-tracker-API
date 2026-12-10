@@ -12,7 +12,6 @@ RUN pip install -r requirements.txt
 COPY . .
 RUN SECRET_KEY=build-only-key python manage.py collectstatic --noinput
 
-# Run as an unprivileged user; /data holds the SQLite file.
 RUN useradd --create-home --uid 1000 appuser && mkdir /data && chown appuser /data
 USER appuser
 

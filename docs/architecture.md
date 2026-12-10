@@ -1,99 +1,102 @@
-# Architecture and Design Decisions
+# Architecture
 
-## Overview
+This page explains how the code is organised and why a few decisions were made the way they were.
 
-One Django project (`config`) with one app (`expenses`). The app has three layers:
+## The pieces
 
 ```
-HTTP request
-   │
-   ▼
-views.py          Thin: authentication, picking the right data, returning a response
-   │
-   ├─ serializers.py   Validate input, shape output
-   ├─ filters.py       Turn query-string parameters into database filters
-   ├─ reports.py       Calculations (totals, budgets, trend), no HTTP code in here
-   ▼
-models.py         Tables and rules enforced by the database
+Browser (dashboard)  ──►  DashboardView ──┐
+                                           ├──►  reports.py  ──►  models  ──►  database
+API client / Swagger ──►  DRF views ───────┘
+                              │
+                              └──►  serializers.py (validation, JSON shapes)
 ```
 
-`reports.py` is plain Python that takes a user and a month. The JSON API and the HTML dashboard
-both call it, so the two can never disagree, and it is easy to test without HTTP.
+There is one app, `expenses`, and one project package, `config`. The app is small enough that splitting it further would only add files.
+
+| File | Responsibility |
+|---|---|
+| `models.py` | Tables and database constraints |
+| `serializers.py` | Turns JSON into validated data and back. Holds the validation rules |
+| `views.py` | Connects URLs to serializers and models. Contains the API views and the dashboard view |
+| `reports.py` | The summary and trend queries |
+| `filters.py` | Query-string filters for the expense list |
+| `pagination.py` | Page size rules |
+| `authentication.py` | Bearer token authentication |
+| `urls.py` | API routes. `config/urls.py` has the dashboard, admin and docs routes |
 
 ## Data model
 
 ```
-User (Django's built-in)
-  │ 1
-  ├────────< Category   name (unique per user)
-  │            │ 1                       │ 1
-  │            ├────────< Expense        └────────< Budget
-  │ 1          │          title, amount,            month (first day),
-  ├────────< Expense      spent_on, note             limit
-  └────────< Budget       (category is optional)
+User ──< Category ──< Expense
+  │          │
+  │          └──< Budget
+  ├──────────────< Expense
+  └──────────────< Budget
 ```
 
-| Model      | Fields                                                                 | Database rules                                                            |
-|------------|------------------------------------------------------------------------|---------------------------------------------------------------------------|
-| `Category` | `owner`, `name`, `created_at`                                          | `(owner, name)` unique                                                    |
-| `Expense`  | `owner`, `category` (optional), `title`, `amount`, `spent_on`, `note`, `created_at`, `updated_at` | `amount > 0` check; index on `(owner, spent_on)` |
-| `Budget`   | `owner`, `category`, `month`, `limit`, `created_at`                    | `(owner, category, month)` unique; `limit > 0` check                      |
+Every row has an `owner`. Deleting a user deletes everything they own.
 
-Notes:
+**Category**: `name`. Unique together with `owner`.
 
-- **Money uses `DecimalField`** (never floats), so 0.1 + 0.2 is exactly 0.3.
-- **Rules live in the database as well as the serializers.** Serializers give friendly error
-  messages, and constraints guarantee the data stays valid even if someone writes through
-  the admin or a script.
-- **Deleting a category** sets `Expense.category` to `NULL` (shown as "Uncategorized"), so
-  history is never lost by tidying categories. It deletes that category's budgets, since a
-  budget makes no sense without its category.
-- **Every table has an `owner`.** The `(owner, spent_on)` index serves the most common query:
-  "my expenses in a date range".
+**Expense**: `title`, `amount`, `spent_on`, `note`, optional `category`, timestamps. When a category is deleted its expenses stay and the category becomes null (`SET_NULL`). People do not expect their history to disappear because they tidied up their categories.
 
-## Key design decisions
+**Budget**: `category`, `month` (always the first day), `limit`. Unique together with owner, category and month. A budget only makes sense with its category, so it is deleted with it (`CASCADE`).
 
-| Decision | Why |
-|----------|-----|
-| **Bearer-token authentication** (DRF's built-in tokens) | Simple and standard for scripts and mobile apps, with no extra packages. The API accepts **only** the token, never a cookie, so a malicious website cannot forge API requests and there is no CSRF to manage. The word `Bearer` also lets Swagger add the scheme for you, so you paste just the token. |
-| **Owner filtering in one base class** (`OwnedModelViewSet`) | Data isolation is written once. A new endpoint cannot forget it. Foreign records return `404`, which does not reveal that they exist. |
-| **Owner is set by the server** | `owner` is not a serializer field, so a client cannot create data for someone else. |
-| **Category ids are validated per user** (`UserCategoryField`) | You cannot attach your expense to another user's category. |
-| **`amount` and `limit` are strings in JSON** | Avoids floating-point rounding in clients. |
-| **Budgets are stored on the first day of the month** | One budget per category per month is easy to enforce and to look up. Any day in the month is accepted on input. |
-| **Reports use database aggregation** (`Sum`, `Count`, `TruncMonth`) | The database does the arithmetic in one query, not a Python loop over every expense. |
-| **Trend fills in empty months** | Charts need a continuous series, so clients do not have to patch gaps. |
-| **Dashboard is HTML and CSS only** | No JavaScript, no CDN, and no build step. It works offline, and the numbers it shows are the ones in the template, which makes it easy to test. |
-| **SQLite by default, PostgreSQL by setting** | A reviewer can run the project with zero setup, while production use only needs environment variables. |
-| **Settings from the environment** | No secrets in the repository. The app refuses to start without `SECRET_KEY` outside development. |
-| **Swagger assets served locally** (`drf-spectacular-sidecar`) | `/docs/` works without internet access. |
+Rules that must always hold are enforced in the database as well as in the serializers:
 
-## Request lifecycle example: `POST /api/v1/expenses/`
+- `Expense.amount > 0` (check constraint)
+- `Budget.limit > 0` (check constraint)
+- one category name per owner, one budget per owner, category and month (unique constraints)
+- an index on `(owner, spent_on)`, since almost every query filters by user and date
 
-1. `BearerTokenAuthentication` reads the `Authorization: Bearer <token>` header and finds the user (else `401`).
-2. `ExpenseViewSet.create` builds an `ExpenseSerializer`.
-3. The serializer validates the fields. `UserCategoryField` checks the category belongs to the user.
-4. `perform_create` saves the expense with `owner=request.user`.
-5. The response is `201` with the saved expense.
+The serializers check the same things first so that the client gets a readable message instead of a database error. The category name check also ignores case, which the database constraint does not.
+
+## One place for ownership
+
+`OwnedModelViewSet` is the base class for the three viewsets. It filters `get_queryset()` by `owner=request.user` and sets the owner in `perform_create()`. Because every lookup, update and delete goes through `get_queryset()`, another user's object is simply not found (404). A view cannot forget to check, because there is nothing to remember.
+
+The serializers have a matching rule. `UserCategoryField` only accepts category ids that belong to the current user, so you cannot attach your expense to someone else's category.
+
+## Reports
+
+`reports.py` does the arithmetic with `Sum`, `Count` and `TruncMonth` in the database, not in Python loops. Both the JSON endpoints and the dashboard call the same functions, so the numbers on the dashboard always match the API.
+
+- `monthly_summary(user, month_start)` returns the total, the per-category breakdown and the status of each budget.
+- `monthly_trend(user, months)` fills in months with no expenses as zero. A chart needs a continuous series, and doing the filling on the server means every client does not have to.
+- `add_months()` does the month arithmetic with plain integers, so it works across year ends.
+- Totals are `Decimal` all the way through and are passed through serializers so they are written as strings (`"13.00"`) and not floats.
+
+## Dashboard
+
+`/dashboard/` is a normal Django template view behind `LoginRequiredMixin`. It uses session login, the same as the admin site. The bars are `div` elements with a percentage height or width calculated in the view, so there is no JavaScript at all and nothing to download. Dark mode follows the browser setting through CSS variables.
+
+The dashboard is read only. It exists to show the reports visually. Creating and editing data is done through the API.
+
+## Authentication in one paragraph
+
+The API accepts only a token in the `Authorization` header. The dashboard and the admin use the Django session cookie. The two are kept separate on purpose: cookies are sent by the browser automatically, which is what makes CSRF attacks possible, so an API that ignored the difference would need CSRF handling on every endpoint. Details are in [authentication.md](authentication.md).
+
+## Settings and environments
+
+`config/settings.py` reads everything from environment variables. A few choices worth knowing:
+
+- `SECRET_KEY` has no default in production. The app raises an error at start if it is missing and `DEBUG` is off.
+- With `DEBUG` off the app sets `X-Frame-Options: DENY`, disables content sniffing and, if `SECURE_COOKIES=true`, marks the session and CSRF cookies as secure.
+- SQLite is the default so the project runs after a `pip install`. `DB_ENGINE=postgres` switches to PostgreSQL, which is what `docker-compose.yml` uses.
+- During tests the password hasher is swapped for a fast one. It is never active outside the test run.
+
+## Docker
+
+The `Dockerfile` installs the requirements, runs `collectstatic` and starts gunicorn as an unprivileged user. The container runs `migrate` before starting the server. `docker-compose.yml` adds a PostgreSQL container with a health check, and the app container waits for it to be healthy. The database port is not published to the host.
 
 ## Testing approach
 
-- **Models:** constraints are tested against the real database, to prove the rules hold even without the API.
-- **API:** each endpoint is tested for the success path, validation errors, and authentication.
-  Isolation between two users is tested everywhere data is read or written.
-- **Reports:** month boundaries (first and last day), other users' data, empty months, and
-  the budget maths, with the clock fixed so results never depend on the day the tests run.
-- **Dashboard:** login redirect, rendered numbers, relative bar heights and data isolation.
-- Tests run on an in-memory database with no network access.
+Tests use Django's test runner and DRF's `APIClient`. Each file covers one area (see the README). Two things get most of the attention because they are easy to get wrong: users must never see each other's data, and the reports must give the right numbers (including month boundaries). Report tests pin "today" with a mock so they do not depend on the date they are run.
 
-The GitHub Actions workflow (`.github/workflows/tests.yml`) runs `check`, a migrations check,
-OpenAPI schema validation and the test suite on every push.
+## Possible next steps
 
-## How to extend
-
-- **New report:** add a function to `reports.py`, a serializer, and a small `APIView` in `views.py`.
-- **New field on `Expense`:** add it to the model, run `python manage.py makemigrations`,
-  add it to `ExpenseSerializer.Meta.fields`, and add a test.
-- **Recurring expenses or currencies:** add a model with an `owner` foreign key and subclass `OwnedModelViewSet`.
-  Isolation and pagination come with it.
-- **Another database:** set `DB_ENGINE=postgres` and the `DB_*` variables.
+- Throttling on the login endpoint
+- Tokens that expire, or JWT
+- Recurring expenses
+- CSV export
